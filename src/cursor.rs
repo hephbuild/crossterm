@@ -50,6 +50,10 @@ pub(crate) mod sys;
 
 #[cfg(feature = "events")]
 pub use sys::position;
+/// Unix-only: query the cursor position, writing the `ESC[6n` request to a
+/// caller-chosen stream (e.g. `io::stderr()`) instead of stdout.
+#[cfg(all(unix, feature = "events"))]
+pub use sys::position_to;
 
 /// A command that moves the terminal cursor to the given position (column, row).
 ///
