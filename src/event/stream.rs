@@ -18,6 +18,28 @@ use crate::event::{
     Event, InternalEvent,
 };
 
+/// How long the reader thread may block before re-reading the shutdown flag.
+///
+/// The thread learns it should stop from `stream_wake_task_should_shutdown`,
+/// which it can only check *between* polls — so with an unbounded poll the flag
+/// is only ever observed because [`EventStream::drop`] woke it. That makes a
+/// single lost wake unrecoverable, and the cost of one is severe:
+/// `poll_internal` holds the global reader lock for the whole poll, so a reader
+/// parked forever takes every other crossterm caller down with it.
+///
+/// A wake is not hard to lose. The waker is shared by every `EventStream` *and*
+/// by `cursor::position`, so a wake meant for one reader can be consumed by
+/// another thread's poll. (The source-level flaw where a wake was dropped in
+/// favour of terminal data in the same batch is fixed separately, in the unix
+/// sources.)
+///
+/// Re-checking on a timeout turns any lost wake from a hang into a bounded
+/// delay. It also bounds how long a live stream can keep the reader lock from
+/// `cursor::position`, which previously had to wait for terminal input that may
+/// never arrive. The cost is one poll wakeup per interval while a stream is
+/// actually being awaited — the thread is otherwise parked on its task channel.
+const SHUTDOWN_RECHECK: Duration = Duration::from_millis(100);
+
 /// A stream of `Result<Event>`.
 ///
 /// **This type is not available by default. You have to use the `event-stream` feature flag
@@ -44,7 +66,7 @@ impl Default for EventStream {
         thread::spawn(move || {
             while let Ok(task) = receiver.recv() {
                 loop {
-                    if let Ok(true) = poll_internal(None, &EventFilter) {
+                    if let Ok(true) = poll_internal(Some(SHUTDOWN_RECHECK), &EventFilter) {
                         break;
                     }
 

@@ -144,6 +144,27 @@ impl EventSource for UnixInternalEventSource {
                 }
                 Ok(_) => (),
             };
+            // A wake wins its batch, ahead of any terminal data in the same one
+            // — the same ordering rule the mio source documents at length. The
+            // wake pipe is level-triggered, so an unread byte here would be
+            // re-reported rather than lost, but a reader that returns tty data
+            // first still leaves `EventStream::drop`'s shutdown unobserved for
+            // as long as the terminal keeps producing. Answering the wake first
+            // makes "you were asked to stop" mean it on both sources.
+            #[cfg(feature = "event-stream")]
+            if fds[2].revents & POLLIN != 0 {
+                #[cfg(feature = "libc")]
+                let fd = FileDesc::new(self.wake_pipe.receiver.as_raw_fd(), false);
+                #[cfg(not(feature = "libc"))]
+                let fd = FileDesc::Borrowed(self.wake_pipe.receiver.as_fd());
+                // drain the pipe
+                while read_complete(&fd, &mut [0; 1024])? != 0 {}
+
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "Poll operation was woken up by `Waker::wake`",
+                ));
+            }
             if fds[0].revents & POLLIN != 0 {
                 loop {
                     let read_count = read_complete(&self.tty, &mut self.tty_buffer)?;
@@ -181,21 +202,6 @@ impl EventSource for UnixInternalEventSource {
                 return Ok(Some(InternalEvent::Event(Event::Resize(
                     new_size.0, new_size.1,
                 ))));
-            }
-
-            #[cfg(feature = "event-stream")]
-            if fds[2].revents & POLLIN != 0 {
-                #[cfg(feature = "libc")]
-                let fd = FileDesc::new(self.wake_pipe.receiver.as_raw_fd(), false);
-                #[cfg(not(feature = "libc"))]
-                let fd = FileDesc::Borrowed(self.wake_pipe.receiver.as_fd());
-                // drain the pipe
-                while read_complete(&fd, &mut [0; 1024])? != 0 {}
-
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "Poll operation was woken up by `Waker::wake`",
-                ));
             }
         }
         Ok(None)
